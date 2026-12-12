@@ -35,9 +35,9 @@ from PySide6.QtWidgets import (
 
 from .. import APP_NAME, adb, compat, power, theme
 from .. import protocol as P
-from ..engine import AdbTransport, ScrcpyClient
+from ..engine import NO_FRAME_PREFIX, AdbTransport, ScrcpyClient
 from ..session_config import SessionConfig
-from ..session_logic import ATTEMPT_TIMEOUT_S, MAX_ATTEMPTS, ReconnectPolicy, build_client_params, failure_reason, wm_fix
+from ..session_logic import ATTEMPT_TIMEOUT_S, MAX_ATTEMPTS, MAX_NO_FRAME_RETRIES, ReconnectPolicy, build_client_params, failure_reason, wm_fix
 from ..session_plan import DisplayRequest, plan_display
 
 from ..scrcpy_cmd import (
@@ -122,6 +122,7 @@ class PhonePanel(QWidget):
         self._retry_timer.timeout.connect(lambda: self.start(auto=True))
         self._policy = ReconnectPolicy()
         self._gen = 0  # numéro de la tentative en cours : les événements d'une tentative abandonnée sont ignorés
+        self._no_frame_fails = 0  # relances consécutives pour « connecté mais aucune image » (remis à zéro à la première image)
         self._attempt_timer = QTimer(self)  # garde-fou : une tentative qui reste « en démarrage » est abandonnée
         self._attempt_timer.setSingleShot(True)
         self._attempt_timer.timeout.connect(self._attempt_timed_out)
@@ -991,6 +992,7 @@ class PhonePanel(QWidget):
             s.serial = self._last_serial  # le téléphone peut avoir disparu de la liste pendant la coupure
         else:
             self._policy.reset()
+            self._no_frame_fails = 0
             if not s.serial and self._wanted_serial:
                 s.serial = self._wanted_serial  # liste pas encore remplie (session créée à l'instant) : le téléphone enregistré fait foi
         if not s.serial:
@@ -1176,7 +1178,10 @@ class PhonePanel(QWidget):
         elif state in ("stopped", "error"):
             if state == "error":
                 self._append(f"[erreur] {detail}")
-                if self._schedule_retry(detail):
+                ghost = detail.startswith(NO_FRAME_PREFIX)
+                if ghost:
+                    self._no_frame_fails += 1
+                if not (ghost and self._no_frame_fails > MAX_NO_FRAME_RETRIES) and self._schedule_retry(detail):
                     self._update_buttons()
                     return
                 self.hint_label.setText(explain_failure(self._log_text) or detail)
@@ -1252,6 +1257,10 @@ class PhonePanel(QWidget):
         if not c or not c.running:
             return
         self.play_seconds += 1
+        if c.decoded_frames > 0:
+            self._no_frame_fails = 0
+            if self.view:
+                self.view.ensure_frame()  # filet de sécurité : image décodée mais jamais posée sur la vue (notification perdue)
         now, prev = time.monotonic(), self._fps_mark
         fps = (c.decoded_frames - prev[1]) / max(now - prev[0], 0.001)
         rx_prev = getattr(self, "_rx_mark", (now, 0))

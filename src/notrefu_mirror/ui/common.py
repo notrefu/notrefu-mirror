@@ -23,10 +23,10 @@ MAX_SESSIONS = 8  # au-delà, la mémoire et le décodage vidéo deviennent ing�
 RESOURCES = Path(__file__).parent.parent / "resources"
 
 
-CLASS_NAMES = ("Cra", "Écaflip", "Eniripsa", "Enutrof", "Féca", "Steamer", "Iop", "Zobal", "Osamodas", "Pandawa", "Roublard", "Sacrieur", "Sadida", "Sram", "Xélor")
+CLASS_NAMES = ("Cra", "Écaflip", "Eniripsa", "Enutrof", "Féca", "Steamer", "Iop", "Zobal", "Osamodas", "Pandawa", "Roublard", "Sacrieur", "Sadida", "Sram", "Xélor", "Bellaphone")
 
 
-CLASS_EMBLEMS = 15  # emblèmes facultatifs que l'utilisateur peut déposer dans resources/classes/01.png … 15.png
+CLASS_EMBLEMS = 16  # emblèmes facultatifs que l'utilisateur peut déposer dans resources/classes/01.png … 16.png
 
 
 def emblem_pixmap(n: int, size: int = 64) -> QPixmap:

@@ -53,7 +53,10 @@ class HwDecode(unittest.TestCase):
         self.c = ScrcpyClient(ClientParams(), TcpTransport(), on_log=self.logs.append)
 
     def test_software_on_linux(self):
-        ctx = self.c._new_decoder()
+        # sur un hôte où ffmpeg déclare vaapi/cuda (même sans GPU utilisable), la liste réelle
+        # rendrait le test dépendant de la machine : on simule l'absence de décodeur matériel
+        with mock.patch("av.codec.hwaccel.hwdevices_available", return_value=[]):
+            ctx = self.c._new_decoder()
         self.assertEqual(self.c.hw_name, "")
         self.assertEqual(ctx.name, "h264")
 

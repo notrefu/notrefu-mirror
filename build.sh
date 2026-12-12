@@ -164,8 +164,8 @@ for t in test_core test_protocol test_engine test_reconnect test_detection test_
     "$APPDIR/usr/python/bin/python3" "$ROOT/tests/$t.py" 2>&1 | tail -3
 done
 rm -rf /tmp/notrefu_mirror-test-cfg
-QT_QPA_PLATFORM=offscreen "$APPDIR/usr/python/bin/python3" "$ROOT/tests/smoke_gui.py" 2>&1 | tee /dev/stderr | grep "SMOKE OK" >/dev/null
-QT_QPA_PLATFORM=offscreen "$APPDIR/usr/python/bin/python3" "$ROOT/tests/e2e_keymap.py" 2>&1 | tee /dev/stderr | grep "E2E KEYMAP OK" >/dev/null
+QT_QPA_PLATFORM=offscreen "$APPDIR/usr/python/bin/python3" -u "$ROOT/tests/smoke_gui.py" 2>&1 | tee /dev/stderr | grep "SMOKE OK" >/dev/null
+QT_QPA_PLATFORM=offscreen "$APPDIR/usr/python/bin/python3" -u "$ROOT/tests/e2e_keymap.py" 2>&1 | tee /dev/stderr | grep "E2E KEYMAP OK" >/dev/null
 rm -rf /tmp/notrefu_mirror-test-cfg
 
 # ---- métadonnées AppImage ---------------------------------------------------

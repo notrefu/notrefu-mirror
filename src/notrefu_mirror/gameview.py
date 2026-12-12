@@ -85,6 +85,11 @@ class GameView(QWidget):
             return
         self._set_frame(self.client.latest_frame())
 
+    def ensure_frame(self) -> None:
+        """Vue visible, session qui décode, mais encore aucune image affichée : on la reprend nous-mêmes (appelé chaque seconde)."""
+        if self._frame is None and self.client and self.isVisible():
+            self._set_frame(self.client.refresh_frame())
+
     def _set_frame(self, f: Frame | None) -> None:
         if f is None:
             return

@@ -84,11 +84,28 @@ def load_web():
         from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
         from PySide6.QtWebEngineWidgets import QWebEngineView
 
+        class _LinkCatcher(QWebEnginePage):
+            """Page jetable qui reçoit un lien « nouvelle fenêtre » (target=_blank, window.open) et le renvoie à la page du panneau."""
+
+            def __init__(self, profile, owner) -> None:
+                super().__init__(profile, owner)
+                self._owner = owner
+
+            def acceptNavigationRequest(self, url, nav_type, is_main_frame) -> bool:  # noqa: N802
+                if url.scheme() in ("http", "https"):
+                    self._owner.setUrl(url)  # le lien s'ouvre dans le panneau (avant : il ne s'ouvrait nulle part)
+                    self.deleteLater()
+                    return False
+                return True  # about:blank initial d'un window.open : on attend la vraie adresse
+
         class QuietPage(QWebEnginePage):
-            """Page web qui n'affiche pas dans le terminal les messages de console des sites."""
+            """Page web qui n'affiche pas dans le terminal les messages de console des sites et qui ouvre les liens « nouvelle fenêtre »."""
 
             def javaScriptConsoleMessage(self, level, message, line, source) -> None:  # noqa: N802
                 return
+
+            def createWindow(self, window_type):  # noqa: N802
+                return _LinkCatcher(self.profile(), self)
 
         _WEB = (QWebEnginePage, QWebEngineProfile, QWebEngineView, QuietPage)
         HAS_WEB = True
@@ -98,16 +115,26 @@ def load_web():
 
 
 DEFAULT_SITES = [
-    {"name": "Papycha", "url": "https://www.papycha.fr/"},
+    {"name": "Papycha", "url": "https://papycha.fr/"},
     {"name": "Almanax", "url": "https://www.krosmoz.com/fr/almanax"},
     {"name": "Lomitall", "url": "https://lomitall.fr/#outils/touch/almanax"},
 ]
+
+
+def host_key(host_or_url: str) -> str:
+    """Nom de site sans « www. » : www.papycha.fr et papycha.fr sont le même site (page mémorisée, bouton enfoncé, zoom)."""
+    host = QUrl(host_or_url).host() if "://" in host_or_url else host_or_url
+    host = host.lower()
+    return host[4:] if host.startswith("www.") else host
 
 
 def load_sites(qs: QSettings) -> list[dict]:
     try:
         data = json.loads(str(qs.value("guides/sites", "") or ""))
         sites = [s for s in data if isinstance(s, dict) and s.get("name") and str(s.get("url", "")).startswith(("http://", "https://"))]
+        for s in sites:
+            if s["url"].rstrip("/") == "https://www.papycha.fr":  # ancienne adresse par défaut
+                s["url"] = "https://papycha.fr/"
         if sites:
             return sites
     except Exception:
@@ -117,6 +144,28 @@ def load_sites(qs: QSettings) -> list[dict]:
 
 def save_sites(qs: QSettings, sites: list[dict]) -> None:
     qs.setValue("guides/sites", json.dumps(sites, ensure_ascii=False))
+
+
+MAX_BOOKMARKS = 60
+
+
+def load_bookmarks(qs: QSettings) -> list[dict]:
+    try:
+        data = json.loads(str(qs.value("guides/bookmarks", "") or ""))
+        return [b for b in data if isinstance(b, dict) and str(b.get("url", "")).startswith(("http://", "https://")) and b.get("title")][:MAX_BOOKMARKS]
+    except Exception:
+        return []
+
+
+def save_bookmarks(qs: QSettings, marks: list[dict]) -> None:
+    qs.setValue("guides/bookmarks", json.dumps(marks[:MAX_BOOKMARKS], ensure_ascii=False))
+    qs.sync()
+
+
+def add_bookmark(marks: list[dict], title: str, url: str) -> list[dict]:
+    """Ajoute (ou met à jour le titre de) un marque-page ; le plus récent en premier, sans doublon d'adresse."""
+    title = " ".join(title.split())[:80] or url
+    return [{"title": title, "url": url}] + [b for b in marks if b["url"] != url][: MAX_BOOKMARKS - 1]
 
 
 def clean_url(text: str) -> str:
@@ -162,6 +211,10 @@ class GuidesPanel(QWidget):
             self.profile = _Profile("notrefu_mirror-guides")
             self.profile.setPersistentStoragePath(base + "/guides")
             self.profile.setCachePath(base + "/guides-cache")
+            # Les cookies « de session » (ex. phrase d'accès de Papycha mémorisée sur l'appareil) survivent à la fermeture
+            # de l'application : on retrouve son espace le lendemain sans se reconnecter.
+            self.profile.setPersistentCookiesPolicy(_Profile.PersistentCookiesPolicy.ForcePersistentCookies)
+            self.profile.setHttpCacheType(_Profile.HttpCacheType.DiskHttpCache)
             self.view = _View(self)
             self.page = _Quiet(self.profile)
             self.view.setPage(self.page)
@@ -172,6 +225,7 @@ class GuidesPanel(QWidget):
             self._tool(self.row2, "−", "Dézoomer (Ctrl+-)", lambda: self.zoom_by(1 / 1.1))
             self._tool(self.row2, "+", "Zoomer (Ctrl++)", lambda: self.zoom_by(1.1))
             self._tool(self.row2, "↔", "Adapter la page à la largeur du panneau (évite le défilement horizontal)", self.fit_width)
+            self.star = self._tool(self.row2, "★", "Marque-pages : garder cette page pour la retrouver plus tard (ex. la suite d'une série de quêtes)", self.bookmarks_menu)
             self.view.loadFinished.connect(self._apply_zoom)
             self.view.urlChanged.connect(self._remember_url)
             self.view.urlChanged.connect(self._mark_active)
@@ -200,10 +254,46 @@ class GuidesPanel(QWidget):
         self._fill_sites_menu(m.addMenu("Sites"))
         m.exec(self.more.mapToGlobal(self.more.rect().bottomLeft()))
 
+    # --- marque-pages (adresses gardées d'un jour à l'autre) -------------------------------------------------------
+    def bookmarks(self) -> list[dict]:
+        return load_bookmarks(self.qs)
+
+    def bookmarks_menu(self) -> None:
+        url = self.view.url().toString() if self.view is not None else ""
+        marks = self.bookmarks()
+        here = any(m["url"] == url for m in marks)
+        m = QMenu(self)
+        if url.startswith(("http://", "https://")):
+            if here:
+                m.addAction("Retirer cette page des marque-pages", lambda: self.remove_bookmark(url))
+            else:
+                m.addAction("Garder cette page", self.add_bookmark)
+        if marks:
+            m.addSeparator()
+            for b in marks:
+                m.addAction(b["title"][:60], lambda b=b: self.view.setUrl(QUrl(b["url"])) if self.view is not None else None)
+            m.addSeparator()
+            d = m.addMenu("Retirer un marque-page")
+            for b in marks:
+                d.addAction(b["title"][:60], lambda b=b: self.remove_bookmark(b["url"]))
+        elif not url.startswith(("http://", "https://")):
+            m.addAction("Aucun marque-page").setEnabled(False)
+        m.exec(self.star.mapToGlobal(self.star.rect().bottomLeft()))
+
+    def add_bookmark(self) -> None:
+        if self.view is None:
+            return
+        url = self.view.url().toString()
+        if url.startswith(("http://", "https://")):
+            save_bookmarks(self.qs, add_bookmark(self.bookmarks(), self.view.title() or url, url))
+
+    def remove_bookmark(self, url: str) -> None:
+        save_bookmarks(self.qs, [b for b in self.bookmarks() if b["url"] != url])
+
     def _mark_active(self, url: QUrl) -> None:
         """Le bouton du site affiché reste enfoncé : on sait toujours où on est."""
         for b in getattr(self, "site_buttons", []):
-            b.setChecked(QUrl(b.toolTip()).host() == url.host())
+            b.setChecked(host_key(b.toolTip()) == host_key(url.host()))
 
     def _tool(self, row, text: str, tip: str, slot) -> QToolButton:
         b = QToolButton()
@@ -218,7 +308,7 @@ class GuidesPanel(QWidget):
 
     # --- zoom (mémorisé par site) ---------------------------------------------------------------------------------
     def _host(self) -> str:
-        return self.view.url().host() if self.view is not None else ""
+        return host_key(self.view.url().host()) if self.view is not None else ""
 
     def set_zoom(self, f: float) -> None:
         if self.view is None:
@@ -281,14 +371,14 @@ class GuidesPanel(QWidget):
     def _remember_url(self, url: QUrl) -> None:
         """Retient la dernière page visitée de chaque site (rouverte au clic sur son bouton)."""
         for s in self.sites:
-            if QUrl(s["url"]).host() == url.host() and url.scheme() in ("http", "https"):
+            if host_key(s["url"]) == host_key(url.host()) and url.scheme() in ("http", "https"):
                 self.qs.setValue("guides/last/" + s["name"], url.toString())
                 break
 
     def open_site(self, site: dict) -> None:
         if self.view is not None:
             last = str(self.qs.value("guides/last/" + site["name"], "") or "")
-            same = last and QUrl(last).host() == QUrl(site["url"]).host()
+            same = last and host_key(last) == host_key(site["url"])
             self.view.setUrl(QUrl(last if same else site["url"]))
         else:
             QDesktopServices.openUrl(QUrl(site["url"]))

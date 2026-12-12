@@ -114,7 +114,10 @@ def stop_clients(clients, timeout_s: float, clock=None) -> int:
     return late
 
 
+MAX_NO_FRAME_RETRIES = 3  # relances automatiques d'une session « connectée » sans aucune image, avant d'afficher l'erreur
+
 _REASONS = (
+    (("aucune image décodée",), "aucune image reçue"),
     (("délai dépassé", "timed out", "pas de réponse"), "délai dépassé"),
     (("address already in use", "already in use", "cannot bind", "port occupé", "bind failed"), "port occupé"),
     (("unauthorized", "non autoris"), "appareil non autorisé (accepter le débogage sur le téléphone)"),

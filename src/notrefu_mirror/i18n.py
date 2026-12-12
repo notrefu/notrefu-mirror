@@ -221,7 +221,10 @@ EN = {
     ". Les changements de réglages s'appliquent après « Appliquer et relancer ».":
         ". Setting changes apply after “Apply and restart”.",
     "Connexion au téléphone…": "Connecting to the phone…", " : mirroring en cours…": ": mirroring…",
-    "Réception de l'image…": "Receiving the picture…", " : connecté (": ": connected (", " : arrêté.": ": stopped.",
+    "Réception de l'image…": "Receiving the picture…",
+    "Marque-pages : garder cette page pour la retrouver plus tard (ex. la suite d'une série de quêtes)": "Bookmarks: keep this page to come back to it later (e.g. the next step of a quest series)",
+    "Retirer cette page des marque-pages": "Remove this page from bookmarks", "Garder cette page": "Keep this page",
+    "Retirer un marque-page": "Remove a bookmark", "Aucun marque-page": "No bookmarks", "aucune image reçue": "no picture received", " : connecté (": ": connected (", " : arrêté.": ": stopped.",
     " : résolution du téléphone restaurée.": ": phone resolution restored.",
     "[session terminée]": "[session ended]", "[erreur] ": "[error] ",
     "[résolution/densité du téléphone restaurées à leur état d'avant la session]": "[phone resolution/density restored to their pre-session state]",

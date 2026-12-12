@@ -12,7 +12,7 @@ from typing import Any, Protocol
 
 from .scrcpy_cmd import DOFUS_TOUCH_PACKAGE as DEFAULT_APP
 
-EMBLEMS = 15  # nombre d'emblèmes intégrés (CLASS_EMBLEMS dans ui/common.py)
+EMBLEMS = 16  # nombre d'emblèmes intégrés (CLASS_EMBLEMS dans ui/common.py)
 SPINS = ("br", "fps", "w", "h", "dpi", "alat")
 
 

@@ -359,3 +359,9 @@ que le serveur adb, relancé en tâche de fond, garde ouverts ; en plus la conne
 - L'application s'appelle désormais **notrefu-mirror** (paquet Python `notrefu_mirror`, fichiers `notrefu-mirror-<version>-…`, `notrefu-mirror.exe` sous Windows, variable `NOTREFU_MIRROR_HOME`).
 - Premier lancement : vos sessions, touches personnalisées, thème et espaces enregistrés sous l'ancien nom sont repris automatiquement (copie unique, l'ancien jeu de réglages n'est pas modifié).
 - Les connexions des onglets Guides (cookies) ne sont pas reprises : à refaire une fois.
+
+## 0.15.5
+- **Guides (Papycha…) : les liens qui s'ouvrent dans une « nouvelle fenêtre »** (`target="_blank"`, `window.open`) étaient ignorés par le navigateur intégré ; ils s'ouvrent maintenant dans le panneau.
+- **Retrouver son espace le lendemain** : les cookies « de session » (ex. la phrase d'accès de Papycha, « mémorisée sur cet appareil ») sont désormais gardés à la fermeture de l'appli ; avant, ils étaient perdus à chaque lancement.
+- **`www.papycha.fr` et `papycha.fr` sont le même site** : la dernière page visitée, le bouton enfoncé et le zoom fonctionnaient mal quand le site changeait d'adresse (avec/sans `www.`). Papycha pointe maintenant sur `https://papycha.fr/` (ancienne adresse remplacée automatiquement).
+- **★ Marque-pages** (barre des guides) : garde la page en cours (ex. une étape d'une série de quêtes) pour la rouvrir un autre jour ; 60 pages au plus, rien d'extrait des sites.

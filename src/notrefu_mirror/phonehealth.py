@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-SEP_T, SEP_S, SEP_M, SEP_C = "@@T", "@@S", "@@M", "@@C"
+SEP_T, SEP_S, SEP_M, SEP_C, SEP_B = "@@T", "@@S", "@@M", "@@C", "@@B"
 CPU_SAMPLE_S = 0.4  # écart entre les deux lectures de /proc/stat (le % de processeur est une différence entre deux instants)
 
 # Une seule commande adb pour tout lire (une connexion de moins par relevé).
@@ -23,7 +23,8 @@ READ_COMMAND = (
 # Relevé léger (toutes les ~5 s) : seulement des lectures /proc, pas de dumpsys (qui coûte cher au téléphone).
 LIGHT_COMMAND = (
     f"grep -E 'MemTotal|MemAvailable' /proc/meminfo; echo {SEP_C}; "
-    f"if head -n 1 /proc/stat >/dev/null 2>&1; then head -n 1 /proc/stat; sleep {CPU_SAMPLE_S}; head -n 1 /proc/stat; fi"
+    f"if head -n 1 /proc/stat >/dev/null 2>&1; then head -n 1 /proc/stat; sleep {CPU_SAMPLE_S}; head -n 1 /proc/stat; fi; "
+    f"echo {SEP_B}; cat /sys/class/power_supply/battery/status /sys/class/power_supply/battery/capacity 2>/dev/null"
 )
 
 RAM_EXPLAIN = (
@@ -48,6 +49,8 @@ class Health:
     mem_total_mb: int | None = None
     cpu_pct: int | None = None  # charge du processeur du téléphone, 0–100
     game_mb: int | None = None  # mémoire (PSS) utilisée par l'application du jeu, d'après `dumpsys meminfo <paquet>`
+    sys_charging: bool | None = None  # état de charge lu dans /sys (relevé léger) ; None = illisible
+    sys_level: int | None = None
     stamp: float = 0.0
     extra: dict = field(default_factory=dict)
 
@@ -55,7 +58,7 @@ class Health:
         """Texte court de la barre : « 82 % · 36,5 °C · CPU 23 % · RAM 64 % » (le stockage n'y est plus : voir les alertes)."""
         parts = []
         if self.level is not None:
-            parts.append(f"{self.level} %" + (" ⚡" if self.charging else ""))
+            parts.append(f"{self.level} %" + (" ϟ" if self.charging else ""))
         if self.temp_c is not None:
             parts.append(f"{self.temp_c:.1f} °C".replace(".", ","))
         if self.cpu_pct is not None:
@@ -181,8 +184,21 @@ def ram_detail(h: "Health | None") -> str:
 
 def parse_light(output: str) -> Health:
     """Analyse la sortie de LIGHT_COMMAND (mémoire + processeur)."""
+    output, _, b = output.partition(SEP_B)
     m, c = output.split(SEP_C, 1) if SEP_C in output else (output, "")
-    return Health(mem_mb=parse_mem(m), mem_total_mb=parse_mem_total(m), cpu_pct=parse_cpu(c))
+    h = Health(mem_mb=parse_mem(m), mem_total_mb=parse_mem_total(m), cpu_pct=parse_cpu(c))
+    h.sys_charging, h.sys_level = parse_sys_battery(b)
+    return h
+
+
+def parse_sys_battery(text: str) -> tuple[bool | None, int | None]:
+    """« Charging » / « Discharging » / « Full » puis le niveau, lus dans /sys/class/power_supply/battery."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    status = lines[0].lower() if lines else ""
+    if status not in ("charging", "discharging", "full", "not charging", "unknown"):
+        return None, None
+    level = int(lines[1]) if len(lines) > 1 and lines[1].isdigit() and 0 <= int(lines[1]) <= 100 else None
+    return status in ("charging", "full"), level
 
 
 def merge_full(prev: "Health | None", full: Health) -> Health:
@@ -195,9 +211,17 @@ def merge_full(prev: "Health | None", full: Health) -> Health:
 def merge_light(prev: "Health | None", light: Health) -> Health:
     """Relevé léger + dernières valeurs lentes (batterie, chauffe, stockage, RAM du jeu) du relevé complet précédent."""
     if prev is None:
+        if light.sys_charging is not None:
+            light.charging = light.sys_charging
+        if light.sys_level is not None:
+            light.level = light.sys_level
         return light
     for f in ("level", "temp_c", "charging", "thermal", "free_gb", "game_mb"):
         setattr(light, f, getattr(prev, f))
+    if light.sys_charging is not None:  # la charge change vite (on branche / débranche) : le relevé léger fait foi
+        light.charging = light.sys_charging
+    if light.sys_level is not None:
+        light.level = light.sys_level
     return _fill_mem(prev, light)
 
 

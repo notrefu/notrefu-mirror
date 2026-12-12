@@ -358,7 +358,12 @@ class SessionPage(QWidget):
         )
 
     def _apply_screen_toggle(self, real_on) -> None:
-        current = getattr(self, "_phone_screen_on", True) if real_on is None else bool(real_on)
+        # scrcpy éteint l'écran sans passer par Android : `dumpsys power` continue alors de dire « ON ».
+        # On se fie donc d'abord à notre propre état, et on n'utilise le relevé que pour constater un écran VRAIMENT éteint
+        # (touche physique, verrouillage automatique).
+        current = getattr(self, "_phone_screen_on", True)
+        if real_on is False:
+            current = False
         target = not current
         self._phone_screen_on = target
         self._send(P.set_display_power(target))

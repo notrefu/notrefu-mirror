@@ -139,6 +139,12 @@ def recv_exact(sock: socket.socket, n: int) -> bytes:
 
 
 HANDSHAKE_TIMEOUT_S = 20.0
+# Première image décodée : le serveur peut annoncer le flux (en-tête) sans envoyer d'image tant que l'écran ne change pas
+# (écran virtuel tout neuf, plusieurs sessions lancées à la suite). On redemande alors une image clé, puis on déclare
+# l'échec (relance automatique) au lieu de laisser une session « connectée » mais invisible.
+FIRST_FRAME_NUDGES_S = (2.0, 5.0, 8.0)
+FIRST_FRAME_DEADLINE_S = 12.0
+NO_FRAME_PREFIX = "aucune image décodée"
 FIRST_VIDEO_TIMEOUT_S = 10.0  # le flux vidéo doit démarrer dans ce délai, sinon repli sur un profil compatible
 
 
@@ -270,7 +276,40 @@ class AdbTransport:
     # Sessions vivantes de cette application (scid) : tout serveur/tunnel scrcpy qui n'en fait pas partie est un reste
     # d'une session coupée à nettoyer avant de réessayer.
     _live_scids: set[int] = set()
+    _live_serial: dict[int, str] = {}  # scid -> téléphone (pour savoir si un autre serveur tourne déjà sur ce téléphone)
     _live_lock = threading.Lock()
+    # Un seul démarrage à la fois PAR téléphone : nettoyage des restes, envoi du serveur, tunnel adb et lancement du serveur
+    # ne se chevauchent plus entre sessions lancées à la suite (le nettoyage d'une session ne peut plus tuer le serveur d'une
+    # voisine en cours de démarrage, et deux `adb push` ne réécrivent plus le même .jar pendant qu'un serveur le lit).
+    _start_gates: dict[str, threading.Lock] = {}
+    _gates_lock = threading.Lock()
+
+    @classmethod
+    def _gate(cls, serial: str) -> threading.Lock:
+        with cls._gates_lock:
+            return cls._start_gates.setdefault(serial, threading.Lock())
+
+    @classmethod
+    def _register_live(cls, scid: int, serial: str) -> None:
+        with cls._live_lock:
+            cls._live_scids.add(scid)
+            cls._live_serial[scid] = serial
+
+    @classmethod
+    def _unregister_live(cls, scid: int) -> None:
+        with cls._live_lock:
+            cls._live_scids.discard(scid)
+            cls._live_serial.pop(scid, None)
+
+    @classmethod
+    def _is_live(cls, scid: int) -> bool:
+        with cls._live_lock:
+            return scid in cls._live_scids
+
+    @classmethod
+    def _others_live(cls, serial: str, scid: int) -> bool:
+        with cls._live_lock:
+            return any(sc != scid and sr == serial for sc, sr in cls._live_serial.items())
 
     def preflight(self, serial: str, log: Callable[[str], None], stop: threading.Event) -> None:
         """Avant de relancer le serveur : l'appareil doit être « device ». En Wi-Fi, `adb disconnect` puis `adb connect`
@@ -331,16 +370,25 @@ class AdbTransport:
 
     def cleanup_strays(self, serial: str, log: Callable[[str], None]) -> None:
         """Supprime les tunnels `adb forward` et les serveurs scrcpy laissés par une session coupée (hors sessions vivantes)."""
-        with self._live_lock:
-            live = set(self._live_scids)
-        try:
+        try:  # « vivant » est relu à chaque décision (pas d'instantané périmé : une session peut s'enregistrer entre-temps)
             for spec, scid in adb.parse_scrcpy_forwards(self._run(["-s", serial, "forward", "--list"], timeout=5)):
-                if scid not in live:
+                if not self._is_live(scid):
                     self._run(["-s", serial, "forward", "--remove", spec], timeout=5)
                     log(f"[nettoyage] tunnel orphelin {spec} supprimé")
-            self.kill_servers(serial, lambda scid: scid not in live, log)
+            self.kill_servers(serial, lambda scid: not self._is_live(scid), log)
         except EngineError as exc:
             log(f"[nettoyage] ignoré : {exc}")
+
+    def _server_already_there(self, serial: str, scid: int, log: Callable[[str], None]) -> bool:
+        """Vrai si un AUTRE serveur tourne déjà sur ce téléphone et que le .jar présent a la même taille que le nôtre :
+        on ne le réécrit pas (écraser un .jar en cours de lecture peut faire planter ou geler le serveur de l'autre session)."""
+        if not self._others_live(serial, scid):
+            return False
+        try:
+            remote = int(self._run(["-s", serial, "shell", "stat", "-c", "%s", P.DEVICE_SERVER_PATH], timeout=5).strip())
+            return remote == os.path.getsize(self.server_path)
+        except (EngineError, ValueError, OSError):
+            return False
 
     def kill_servers(self, serial: str, which: Callable[[int], bool], log: Callable[[str], None]) -> None:
         for pid, scid in adb.parse_scrcpy_servers(self._run(["-s", serial, "shell", "ps", "-A", "-o", "PID,ARGS"], timeout=5)):
@@ -387,6 +435,26 @@ class AdbTransport:
 
     def open(self, params: ClientParams, scid: int, stop: threading.Event, log: Callable[[str], None]) -> Connection:
         serial = params.serial
+        self._register_live(scid, serial)  # AVANT tout nettoyage : une session voisine ne peut plus prendre ce serveur pour un reste
+        try:
+            gate = self._gate(serial)
+            waited = False
+            while not gate.acquire(timeout=0.2):
+                if not waited:
+                    waited = True
+                    log("[démarrage] une autre session démarre sur ce téléphone : on attend son tour…")
+                if stop.is_set():
+                    raise EngineError("arrêt demandé")
+            try:
+                return self._open_gated(params, scid, stop, log)
+            finally:
+                gate.release()
+        except BaseException:
+            self._unregister_live(scid)  # échec avant la connexion : plus rien à protéger
+            raise
+
+    def _open_gated(self, params: ClientParams, scid: int, stop: threading.Event, log: Callable[[str], None]) -> Connection:
+        serial = params.serial
         self.note = log
         self.preflight(serial, log, stop)  # appareil « device » ? sinon reconnexion adb (Wi-Fi : disconnect puis connect)
         self.cleanup_strays(serial, log)  # restes (tunnels, serveurs) d'une session coupée
@@ -430,16 +498,17 @@ class AdbTransport:
         log(f"[audio] source : {sp.audio_source or 'tout le son du téléphone'}" if params.audio else "[audio] désactivé")
         dnd_held = False
 
-        log("Envoi du serveur scrcpy sur le téléphone…")
-        self._run(["-s", serial, "push", self.server_path, P.DEVICE_SERVER_PATH], timeout=30)
+        if self._server_already_there(serial, scid, log):
+            log("Serveur scrcpy déjà présent sur le téléphone (une autre session l'utilise) : envoi inutile.")
+        else:
+            log("Envoi du serveur scrcpy sur le téléphone…")
+            self._run(["-s", serial, "push", self.server_path, P.DEVICE_SERVER_PATH], timeout=30)
         socket_name = f"localabstract:scrcpy_{scid:08x}"
         port_text = self._run(["-s", serial, "forward", "tcp:0", socket_name], timeout=8)
         try:
             port = int(port_text.splitlines()[-1])
         except (ValueError, IndexError) as exc:
             raise EngineError(f"port adb inattendu : {port_text!r}") from exc
-        with self._live_lock:
-            self._live_scids.add(scid)
         server: subprocess.Popen | None = None
 
         def remove_forward() -> None:
@@ -466,8 +535,7 @@ class AdbTransport:
                 self.kill_servers(serial, lambda s: s == scid, log)
             except EngineError as exc:
                 log(f"[nettoyage] serveur du téléphone non vérifié : {exc}")
-            with self._live_lock:
-                self._live_scids.discard(scid)
+            self._unregister_live(scid)
 
         try:
             if params.quiet_notifications:
@@ -804,6 +872,7 @@ class ScrcpyClient:
                 threads.append(threading.Thread(target=self._audio_loop, args=(conn,), name="scrcpy-audio", daemon=True))
             for t in threads:
                 t.start()
+            threading.Thread(target=self._first_frame_watchdog, name="scrcpy-first-frame", daemon=True).start()
             self._video_loop(conn)
         except (EngineError, ValueError) as exc:
             self._fail(str(exc))
@@ -817,6 +886,23 @@ class ScrcpyClient:
             if self.state not in ("error",):
                 self._set_state("stopped", "")
             self._finished.set()
+
+    def _first_frame_watchdog(self) -> None:
+        """Session « connectée » mais aucune image décodée : redemande une image clé (reset vidéo), puis relance l'application
+        si elle devait démarrer, puis déclare l'échec. Ne fait rien dès que la première image est décodée."""
+        t0 = time.monotonic()
+        for i, at in enumerate(FIRST_FRAME_NUDGES_S):
+            if self._stop.wait(max(0.0, t0 + at - time.monotonic())) or self.decoded_frames > 0:
+                return
+            self._log(f"[vidéo] aucune image après {at:.0f} s : nouvelle demande d'image clé")
+            self.reset_video()
+            p = self.params
+            if i == 1 and p.app_package and self._app_started and adb.split_package(p.app_package)[1] is None:
+                self.send(P.start_app(adb.split_package(p.app_package)[0]))  # remet l'application au premier plan (sans effet si déjà lancée)
+        if self._stop.wait(max(0.0, t0 + FIRST_FRAME_DEADLINE_S - time.monotonic())) or self.decoded_frames > 0:
+            return
+        self._fail(f"{NO_FRAME_PREFIX} en {FIRST_FRAME_DEADLINE_S:.0f} s (le serveur n'envoie rien)")
+        self.stop(wait=0)
 
     def _close_app_on_phone(self) -> None:
         """Arrêt voulu de la session : le jeu lancé par notrefu-mirror est fermé sur le téléphone (sinon il reste en arrière-plan
