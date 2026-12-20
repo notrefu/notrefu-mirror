@@ -123,6 +123,10 @@ class Frame:
 
 
 class Transport(Protocol):
+    # appelé quand le verrou de démarrage propre à ce téléphone est passé (voir AdbTransport._start_gates) :
+    # l'interface fait partir là son délai de tentative, pas pendant l'attente de son tour
+    on_gated: Callable[[], None] | None
+
     def open(self, params: ClientParams, scid: int, stop: threading.Event, log: Callable[[str], None]) -> Connection: ...
 
 
@@ -241,8 +245,11 @@ class TcpTransport:
 
     def __init__(self, host: str = "127.0.0.1", port: int = 27183) -> None:
         self.host, self.port = host, port
+        self.on_gated: Callable[[], None] | None = None  # pas de verrou ici : signalé dès l'ouverture
 
     def open(self, params, scid, stop, log) -> Connection:
+        if self.on_gated:
+            self.on_gated()
         video, audio, control = _open_sockets(self.host, self.port, params, stop, lambda: True)
         name = P.parse_device_name(recv_handshake(video, P.DEVICE_NAME_FIELD_LENGTH, stop))
         return Connection(video, control, audio, name, lambda: None)
@@ -252,6 +259,7 @@ class AdbTransport:
     def __init__(self, adb: str, server_path: str, env: dict[str, str]) -> None:
         self.adb, self.server_path, self.env = adb, server_path, env
         self.note: Callable[[str], None] = lambda _m: None  # journal de la session (posé par open)
+        self.on_gated: Callable[[], None] | None = None  # posé par ScrcpyClient : verrou passé = feu vert pour le minuteur
 
     def _run(self, args: list[str], timeout: float = 10) -> str:
         """Commande adb à délai strict (voir adb.run_cmd) ; toute erreur devient une EngineError lisible."""
@@ -456,6 +464,8 @@ class AdbTransport:
     def _open_gated(self, params: ClientParams, scid: int, stop: threading.Event, log: Callable[[str], None]) -> Connection:
         serial = params.serial
         self.note = log
+        if self.on_gated:
+            self.on_gated()  # le verrou _start_gates est passé : le délai de tentative peut partir maintenant
         self.preflight(serial, log, stop)  # appareil « device » ? sinon reconnexion adb (Wi-Fi : disconnect puis connect)
         self.cleanup_strays(serial, log)  # restes (tunnels, serveurs) d'une session coupée
         notes: list[str] = []
@@ -603,10 +613,12 @@ class ScrcpyClient:
         on_clipboard: Callable[[str], None] | None = None,
         wants_audio: Callable[[], bool] | None = None,
         audio_gain: Callable[[], int] | None = None,
+        on_gated: Callable[[], None] | None = None,  # verrou _start_gates passé : l'interface lance alors son délai de tentative
         env: dict[str, str] | None = None,
     ) -> None:
         self.params = params
         self.transport = transport
+        self._on_gated = on_gated or (lambda: None)
         self._on_state = on_state or (lambda s, d: None)
         self._on_log = on_log or (lambda line: None)
         self._on_frame = on_frame or (lambda: None)
@@ -857,10 +869,19 @@ class ScrcpyClient:
             self.auto_notes.extend(n for n in conn.notes if n not in self.auto_notes and not n.startswith("Vidéo"))
             return conn
 
+    def _notify_gated(self) -> None:
+        """Relais du transport (« verrou passé ») vers l'interface, sans jamais bloquer l'ouverture."""
+        try:
+            self._on_gated()
+        except Exception as exc:  # noqa: BLE001 - un souci d'affichage ne doit pas tuer le démarrage
+            self._log(f"[démarrage] notification ignorée : {exc}")
+
     def _run(self) -> None:
         scid = random.getrandbits(31)
         threads: list[threading.Thread] = []
         try:
+            if hasattr(self.transport, "on_gated"):
+                self.transport.on_gated = self._notify_gated  # transports sans verrou (tests) : pas de signal
             conn = self._open_with_fallback(scid)
             self.device_name = conn.device_name
             if self._stop.is_set():

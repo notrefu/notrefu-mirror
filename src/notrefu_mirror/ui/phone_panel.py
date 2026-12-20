@@ -120,7 +120,8 @@ class PhonePanel(QWidget):
         self._retry_timer = QTimer(self)
         self._retry_timer.setSingleShot(True)
         self._retry_timer.timeout.connect(lambda: self.start(auto=True))
-        self._policy = ReconnectPolicy()
+        # graine propre à ce panneau : son décalage de reconnexion ne dépend que de lui, pas des autres sessions
+        self._policy = ReconnectPolicy(f"{title}|{id(self)}")
         self._gen = 0  # numéro de la tentative en cours : les événements d'une tentative abandonnée sont ignorés
         self._no_frame_fails = 0  # relances consécutives pour « connecté mais aucune image » (remis à zéro à la première image)
         self._attempt_timer = QTimer(self)  # garde-fou : une tentative qui reste « en démarrage » est abandonnée
@@ -148,6 +149,7 @@ class PhonePanel(QWidget):
         self._bridge.state.connect(self._on_state)
         self._bridge.log.connect(self._append)
         self._bridge.clipboard.connect(self._clip_from_phone)
+        self._bridge.gated.connect(self._on_gated)
         QGuiApplication.clipboard().dataChanged.connect(self._clip_to_phone)
         self._clip_last = ""
         self._refresh_quality_ui()
@@ -458,7 +460,10 @@ class PhonePanel(QWidget):
         self.throttle_note = ""  # « ips limités à 30 (chauffe) », rempli par la fenêtre principale
         self.health_tip = ""  # détail RAM pour l'info-bulle de la barre (phonehealth.ram_detail)
         self.health_text = ""  # « 83 % · 36,5 °C · CPU 23 % · RAM 64 % », mis à jour par la fenêtre principale
-        self.play_seconds = 0  # temps de jeu cumulé de cette session (enregistré)
+        self.health_alerts: list[str] = []  # alertes santé en cours du téléphone (badge ⚠ sur l'onglet)
+        self.error_text = ""  # raison courte si la session s'est terminée en erreur (onglet « danger », ≠ arrêté)
+        self.play_seconds = 0.0  # temps de session du lancement en cours : remis à zéro à chaque démarrage de l'app
+        self._play_mark: float | None = None  # horodatage (monotonic) du dernier tick qui a compté du temps
         self.refitting = False  # relance d'adaptation en cours : on garde la dernière image à l'écran
         self.area_size = lambda: (0, 0)  # fixé par SessionPage : taille de la zone de jeu
         self.opt_autostart = QCheckBox("Démarrer cette session à l'ouverture de notrefu-mirror")
@@ -1037,9 +1042,11 @@ class PhonePanel(QWidget):
             on_clipboard=lambda text: _emit_safe(self._bridge.clipboard, text),
             wants_audio=lambda: bool(view and view.isVisible() and view.audio_on),
             audio_gain=lambda: self.volume,
+            on_gated=lambda g=gen: _emit_safe(self._bridge.gated, g) if g == self._gen else None,
             env=adb.tool_env(),
         )
         self.client = client
+        self.error_text = ""  # nouvelle tentative : l'éventuel échec précédent n'est plus l'état de l'onglet
         self.live_label.setText(
             f"Session en cours avec : {new_display or 'écran du téléphone'} · {int(s.bitrate_mbps)} Mbit/s · {int(s.fps)} ips"
             + (f" · plafond {max_size} px" if max_size else "")
@@ -1054,7 +1061,8 @@ class PhonePanel(QWidget):
         if auto:
             self._append(f"[reconnexion] tentative {self._policy.attempts}/{MAX_ATTEMPTS} : nettoyage, vérification de l'appareil, relance du serveur…")
         client.start()
-        self._attempt_timer.start(ATTEMPT_TIMEOUT_S * 1000)
+        # pas de minuteur ici : pendant l'attente du verrou _start_gates (autre session qui démarre sur le
+        # même téléphone), les 45 s ne doivent pas courir — _on_gated le lance quand le verrou est passé
         self._update_buttons()
         self.message.emit(f"{self.title} : mirroring en cours…")
         self.refitting = False
@@ -1119,6 +1127,7 @@ class PhonePanel(QWidget):
         self.runner.run(work, done)
 
     def _finish_session(self) -> None:
+        self.health_alerts = []  # plus de session en cours sur ce panneau : les alertes du téléphone ne s'y affichent plus
         self._restore_wm_if_changed()
         self._append("[session terminée]")
         self.fps_label.setText("")
@@ -1154,6 +1163,18 @@ class PhonePanel(QWidget):
         self._retry_timer.start(delay * 1000)
         return True  # la remise en état (adb disconnect/connect en Wi-Fi) est faite par la tentative elle-même (AdbTransport.preflight)
 
+    def _on_gated(self, gen: int) -> None:
+        """Le verrou `_start_gates` de ce téléphone vient d'être passé : le délai de la tentative commence
+        maintenant (et non pendant l'attente de son tour, qui pouvait dépasser les 45 s à plusieurs sessions).
+        Ignoré si la tentative a été remplacée ou si l'utilisateur a cliqué « Arrêter » entre-temps : dans
+        ce dernier cas `_stop_session` a déjà arrêté le minuteur et coupé le fil, qui sort de l'attente."""
+        if gen != self._gen or self._policy.user_stop:
+            return
+        c = self.client
+        if not c or c.state != "starting":
+            return
+        self._attempt_timer.start(ATTEMPT_TIMEOUT_S * 1000)  # (re)démarre : un repli vidéo rouvre le verrou
+
     def _attempt_timed_out(self) -> None:
         c = self.client
         if not c or c.state != "starting":
@@ -1167,6 +1188,7 @@ class PhonePanel(QWidget):
             self._attempt_timer.stop()
         self.state_changed.emit(state, detail)
         if state == "running":
+            self.error_text = ""  # connecté : l'éventuel échec précédent est effacé
             if self.view:
                 self.view.set_message("Réception de l'image…")
             self.message.emit(f"{self.title} : connecté ({detail}).")
@@ -1176,6 +1198,8 @@ class PhonePanel(QWidget):
             if notes:
                 self.message.emit(f"{self.title} : {notes}")
         elif state in ("stopped", "error"):
+            if state == "stopped":
+                self.error_text = ""  # arrêt propre : l'onglet redevient neutre, pas « en erreur »
             if state == "error":
                 self._append(f"[erreur] {detail}")
                 ghost = detail.startswith(NO_FRAME_PREFIX)
@@ -1184,7 +1208,11 @@ class PhonePanel(QWidget):
                 if not (ghost and self._no_frame_fails > MAX_NO_FRAME_RETRIES) and self._schedule_retry(detail):
                     self._update_buttons()
                     return
-                self.hint_label.setText(explain_failure(self._log_text) or detail)
+                hint = explain_failure(self._log_text) or detail
+                self.hint_label.setText(hint)
+                # échec définitif (ou 1er échec sans chaîne) : à distinguer d'un arrêt voulu sur l'onglet ;
+                # si l'utilisateur vient de cliquer « Arrêter », ce n'est pas une erreur, c'est un arrêt
+                self.error_text = "" if self._policy.user_stop else hint
                 self.opt_log.setChecked(True)
                 if self.view:
                     self.view.set_message(detail)
@@ -1206,9 +1234,12 @@ class PhonePanel(QWidget):
             cb.setText(text)
 
     def _clip_to_phone(self) -> None:
-        """Le presse-papiers du PC a changé : on le copie sur le téléphone (session affichée uniquement)."""
+        """Le presse-papiers du PC a changé : on le copie sur le téléphone, mais seulement dans la session
+        qui a le focus clavier. « Visible » ne suffit pas : en grille ou en fenêtres détachées, plusieurs
+        vues sont visibles et la copie partirait alors vers tous les comptes à la fois."""
         c = self.client
-        if not (c and c.running and self.opt_clip.isChecked() and self._control and self.view and self.view.isVisible()):
+        if not (c and c.running and self.opt_clip.isChecked() and self._control and self.view
+                and self.view.isVisible() and self.view.hasFocus()):
             return
         text = QGuiApplication.clipboard().text()
         if text and text != self._clip_last:
@@ -1255,13 +1286,20 @@ class PhonePanel(QWidget):
         """Appelé chaque seconde : images par seconde réellement décodées."""
         c = self.client
         if not c or not c.running:
+            self._play_mark = None  # prochaine reprise : l'écart se repose à zéro, pas de temps fantôme
             return
-        self.play_seconds += 1
+        now = time.monotonic()
+        if self._play_mark is None:
+            self._play_mark = now
+        else:
+            # temps réel écoulé depuis le tick précédent (un tick en retard ne doit pas « perdre » sa durée)
+            self.play_seconds += max(0.0, now - self._play_mark)
+            self._play_mark = now
         if c.decoded_frames > 0:
             self._no_frame_fails = 0
             if self.view:
                 self.view.ensure_frame()  # filet de sécurité : image décodée mais jamais posée sur la vue (notification perdue)
-        now, prev = time.monotonic(), self._fps_mark
+        prev = self._fps_mark
         fps = (c.decoded_frames - prev[1]) / max(now - prev[0], 0.001)
         rx_prev = getattr(self, "_rx_mark", (now, 0))
         mbps = (c.rx_bytes - rx_prev[1]) * 8 / max(now - rx_prev[0], 0.001) / 1e6
@@ -1307,7 +1345,10 @@ class PhonePanel(QWidget):
             if i >= 0:
                 combo.setCurrentIndex(i)
 
-        self.play_seconds = cfg.playtime
+        # temps de session propre au lancement courant : l'ancien total enregistré (« playtime ») est ignoré,
+        # sinon l'infobulle repart de la durée des sessions précédentes au lieu de zéro à chaque démarrage
+        self.play_seconds = 0.0
+        self._play_mark = None
         setcombo(self.mode_combo, cfg.mode)
         setcombo(self.gamemode_combo, cfg.gamemode)
         setcombo(self.shape_combo, cfg.shape)

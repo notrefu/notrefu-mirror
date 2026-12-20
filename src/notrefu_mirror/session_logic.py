@@ -6,6 +6,7 @@ Extrait de `PhonePanel` (start, _schedule_retry, _restore_wm_if_changed). Le pan
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 
 from .adb import wifi_target  # noqa: F401  (réexporté : utilisé par le panneau et les tests)
@@ -36,17 +37,23 @@ class RetryDecision:
 
 NOT_READY_STATES = ("offline", "unauthorized")
 NOT_READY_DELAYS_S = (3, 5, 8)  # appareil en veille profonde / pas encore autorisé : on espace, plafonné à 8 s
+JITTER_MAX_S = 4  # décalage fixe par session (0..4 s) : les sessions d'un même téléphone ne retentent pas en rafale
 
 
 class ReconnectPolicy:
     """Quand et combien de temps attendre avant de rétablir une session dont la connexion a sauté."""
 
-    def __init__(self) -> None:
+    def __init__(self, jitter_seed: str = "") -> None:
         self.user_stop = False
         self.chain = False  # la session a été connectée au moins une fois
         self.attempts = 0
         self.gave_up = False
         self.not_ready = 0  # essais consécutifs alors que l'appareil est « offline » / « unauthorized »
+        # décalage stable pour toute la vie de cette politique, propre à la session (graine fournie par le
+        # panneau) : deux sessions du même téléphone ont presque toujours un décalage différent, donc leurs
+        # tentatives s'étalent au lieu de se télescoper au verrou de démarrage ; sans graine, aucun décalage
+        seed = (jitter_seed or "").encode()
+        self.jitter_s = hashlib.sha256(seed).digest()[0] % (JITTER_MAX_S + 1) if seed else 0
 
     def reset(self) -> None:
         """Démarrage voulu par l'utilisateur."""
@@ -70,9 +77,10 @@ class ReconnectPolicy:
         self.attempts += 1
         if device_state in NOT_READY_STATES:
             self.not_ready += 1
-            return RetryDecision(self.attempts, NOT_READY_DELAYS_S[min(self.not_ready, len(NOT_READY_DELAYS_S)) - 1])
+            base = NOT_READY_DELAYS_S[min(self.not_ready, len(NOT_READY_DELAYS_S)) - 1]
+            return RetryDecision(self.attempts, base + self.jitter_s)
         self.not_ready = 0
-        return RetryDecision(self.attempts, min(2 + self.attempts, 8))
+        return RetryDecision(self.attempts, min(2 + self.attempts, 8) + self.jitter_s)
 
 
 @dataclass(frozen=True)

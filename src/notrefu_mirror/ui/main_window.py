@@ -272,7 +272,7 @@ class MainWindow(QMainWindow):
         x.setCursor(Qt.CursorShape.PointingHandCursor)
         x.clicked.connect(lambda _=False, pg=page: self._close_tab(self.tabs.indexOf(pg)))
         self.tabs.tabBar().setTabButton(self.tabs.indexOf(page), QTabBar.ButtonPosition.RightSide, x)
-        page.panel.title_changed.connect(lambda text, pg=page: (self.tabs.setTabText(self.tabs.indexOf(pg), text), self._sync_title_tabs()))
+        page.panel.title_changed.connect(lambda _text, pg=page: (self.tabs.setTabText(self.tabs.indexOf(pg), self._tab_label(pg.panel)), self._sync_title_tabs()))
         page.panel.color_changed.connect(lambda col, pg=page: self._tab_color(pg, col))
         self._tab_color(page, page.panel.color)
         self.tabs.setCurrentWidget(page)
@@ -451,6 +451,12 @@ class MainWindow(QMainWindow):
         self.tabs.tabBar().moveTab(src, dst)
         self._sync_title_tabs()
 
+    @staticmethod
+    def _tab_label(panel) -> str:
+        """Texte d'onglet : titre + ⚠ quand une alerte santé (batterie, chauffe, mémoire…) est en cours
+        sur son téléphone — visible même si la barre de statut est masquée (compact/plein écran)."""
+        return panel.title + (" ⚠" if getattr(panel, "health_alerts", None) else "")
+
     def _sync_title_tabs(self) -> None:
         tt = getattr(self, "title_tabs", None)
         if tt is None:
@@ -473,7 +479,7 @@ class MainWindow(QMainWindow):
                     tt.setTabButton(i, QTabBar.ButtonPosition.RightSide, x)
                 self._tt_ids = [id(p) for p in pages]
             for i, pg in enumerate(pages):
-                tt.setTabText(i, pg.panel.title)
+                tt.setTabText(i, self._tab_label(pg.panel))
                 tt.setTabIcon(i, self.tabs.tabIcon(i))
             tt.setCurrentIndex(self.tabs.currentIndex())
             tt.setVisible(tt.count() > 0)  # sans session : pas de zone vide avant le « + »
@@ -597,21 +603,25 @@ class MainWindow(QMainWindow):
         return (page.stack.width(), page.stack.height() - page.bar.sizeHint().height())
 
     def _tick(self) -> None:
-        """Chaque seconde : images/s et couleur des onglets (vert = en cours, orange = reconnexion)."""
+        """Chaque seconde : images/s et couleur des onglets (vert = en cours, orange = reconnexion/alerte
+        santé, rouge = en erreur, gris = arrêté)."""
         bar = self.tabs.tabBar()
         for i, page in enumerate(self.pages()):
             page.panel.tick_stats()
             p = page.panel
-            state, tip = tab_status(p.reconnecting, p.running, p.health_text, p.play_seconds)
+            state, tip = tab_status(p.reconnecting, p.running, p.health_text, p.play_seconds,
+                                    error_text=p.error_text, alerts=p.health_alerts)
             color = QColor(theme.C[state])
             for b in (bar, self.title_tabs):
                 if i < b.count():
                     b.setTabTextColor(i, color)
                     b.setTabToolTip(i, tip)
+                    b.setTabText(i, self._tab_label(p))
 
-        for w in self._detached:  # les sessions détachées comptent aussi (images/s, temps de jeu)
+        for w in self._detached:  # les sessions détachées comptent aussi (images/s, temps de session)
             if w._page is not None:
                 w._page.panel.tick_stats()
+                w.setWindowTitle(f"{self._tab_label(w._page.panel)} — {APP_NAME}")
         self._update_bandwidth()
         self._guard_wifi()
         self._apply_fps_caps()
@@ -732,9 +742,11 @@ class MainWindow(QMainWindow):
             panels[0].message.emit(msg)
         self._apply_fps_caps()
         tip = phonehealth.ram_detail(self.monitor.health.get(serial))
+        current_alerts = self.monitor.current_alerts(serial)
         for p in panels:
             p.health_text = text
             p.health_tip = tip
+            p.health_alerts = list(current_alerts)  # badge ⚠ persistant sur l'onglet, même entre deux notifications
         if panels:
             for msg in alerts:
                 panels[0].message.emit(f"⚠ {msg}")

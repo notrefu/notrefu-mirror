@@ -55,7 +55,7 @@ class Monitor(unittest.TestCase):
         st, tip = tab_status(False, True, "38 °C", 3700)
         self.assertEqual(st, "ok")
         self.assertIn("38 °C", tip)
-        self.assertIn("Temps de jeu", tip)
+        self.assertIn("Temps de session", tip)
         self.assertEqual(tab_status(False, False, "x", 10), ("muted", "Arrêté"))
 
 

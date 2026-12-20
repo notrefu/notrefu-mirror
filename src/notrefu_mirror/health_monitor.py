@@ -19,6 +19,7 @@ ALERT_OTHER_S = 900  # les autres au bout de 15 min
 class HealthMonitor:
     def __init__(self) -> None:
         self.health: dict[str, phonehealth.Health] = {}
+        self.alerts_by_serial: dict[str, list[str]] = {}  # alertes en cours (badge d'onglet), hors délais de répétition
         self._busy: set[str] = set()
         self._alerted: dict[tuple[str, str], float] = {}
         self._last_full: dict[str, float] = {}
@@ -48,7 +49,12 @@ class HealthMonitor:
         self._last_poll.pop(serial, None)
         self._last_full.pop(serial, None)
         self.health.pop(serial, None)
+        self.alerts_by_serial.pop(serial, None)
         self._busy.discard(serial)
+
+    def current_alerts(self, serial: str) -> list[str]:
+        """Alertes en cours pour ce téléphone, même si leur nouvelle notification est en délai de répétition."""
+        return list(self.alerts_by_serial.get(serial, []))
 
     def to_poll(self, serials, now: float | None = None, visible=None) -> list[str]:
         """Téléphones à interroger maintenant (ceux dont une lecture n'est pas déjà en cours) ; les marque occupés.
@@ -78,8 +84,10 @@ class HealthMonitor:
             h = phonehealth.merge_light(self.health.get(serial), h)
         h.stamp = now
         self.health[serial] = h
+        current = phonehealth.alerts(h)
+        self.alerts_by_serial[serial] = [msg for _key, msg, _grave in current]
         msgs = []
-        for key, msg, grave in phonehealth.alerts(h):
+        for key, msg, grave in current:
             last = self._alerted.get((serial, key))
             if last is not None and now - last < (ALERT_GRAVE_S if grave else ALERT_OTHER_S):
                 continue
@@ -88,14 +96,30 @@ class HealthMonitor:
         return h.summary(), msgs
 
 
-def tab_status(reconnecting: bool, running: bool, health_text: str, play_seconds: float) -> tuple[str, str]:
-    """(état, info-bulle) d'un onglet ; état = « warn » (reconnexion), « ok » (en cours) ou « muted » (arrêté)."""
-    state = "warn" if reconnecting else "ok" if running else "muted"
-    tip = "Reconnexion en cours…" if reconnecting else "Connecté" if running else "Arrêté"
-    if running and health_text:
-        tip += f" · {health_text}"
+def tab_status(reconnecting: bool, running: bool, health_text: str, play_seconds: float,
+               error_text: str = "", alerts=()) -> tuple[str, str]:
+    """(état, info-bulle) d'un onglet ; état (clé de `theme.C`) = « danger » (en erreur, reconnexion
+    abandonnée ou échec définitif), « warn » (reconnexion en cours ou alerte santé en cours),
+    « ok » (en cours, tout va bien) ou « muted » (arrêté proprement)."""
+    alerts = list(alerts or ())
+    if error_text and not reconnecting and not running:
+        state = "danger"
+        tip = f"En erreur : {error_text}"
+    elif reconnecting:
+        state = "warn"
+        tip = "Reconnexion en cours…"
+    elif running:
+        state = "warn" if alerts else "ok"
+        tip = "Connecté"
+        if health_text:
+            tip += f" · {health_text}"
+    else:
+        state = "muted"
+        tip = "Arrêté"
+    if alerts and state in ("warn", "danger"):
+        tip += "\n⚠ " + "\n⚠ ".join(alerts)
     if play_seconds >= 60:
-        tip += f" · Temps de jeu : {phonehealth.format_duration(play_seconds)}"
+        tip += f" · Temps de session : {phonehealth.format_duration(play_seconds)}"
     return state, tip
 
 

@@ -121,6 +121,7 @@ class _Bridge(QObject):
     state = Signal(str, str)
     log = Signal(str)
     clipboard = Signal(str)
+    gated = Signal(int)  # verrou _start_gates passé (tentative n°) : le panneau lance alors son minuteur de 45 s
 
 
 class _DiagSignal(QObject):

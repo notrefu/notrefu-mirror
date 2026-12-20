@@ -365,3 +365,17 @@ que le serveur adb, relancé en tâche de fond, garde ouverts ; en plus la conne
 - **Retrouver son espace le lendemain** : les cookies « de session » (ex. la phrase d'accès de Papycha, « mémorisée sur cet appareil ») sont désormais gardés à la fermeture de l'appli ; avant, ils étaient perdus à chaque lancement.
 - **`www.papycha.fr` et `papycha.fr` sont le même site** : la dernière page visitée, le bouton enfoncé et le zoom fonctionnaient mal quand le site changeait d'adresse (avec/sans `www.`). Papycha pointe maintenant sur `https://papycha.fr/` (ancienne adresse remplacée automatiquement).
 - **★ Marque-pages** (barre des guides) : garde la page en cours (ex. une étape d'une série de quêtes) pour la rouvrir un autre jour ; 60 pages au plus, rien d'extrait des sites.
+## 0.15.6
+- **Démarrage en file sur un même téléphone** : quand plusieurs sessions démarrent à la suite sur le même téléphone, le garde-fou de 45 s d’une tentative ne court plus pendant l’attente de son tour derrière le verrou de démarrage (`_start_gates`) ; il démarre seulement une fois le verrou passé. Avant, une session en fin de file pouvait être déclarée en échec et relancée alors qu’elle n’avait pas encore pu commencer. Cliquer « Arrêter » pendant l’attente annule la tentative immédiatement, sans relancer le minuteur.
+
+## 0.15.7
+- **Temps de session remis à zéro à chaque démarrage de l’application** : l’ancien total enregistré n’est plus restauré dans l’info-bulle de l’onglet (à côté de CPU/RAM/température/batterie), qui repart de zéro à chaque lancement. Le temps est aussi calculé sur la durée réelle écoulée entre les ticks : un tick en retard de l’interface ne fait plus perdre de secondes.
+
+## 0.15.8
+- **Reconnexions désynchronisées entre sessions d’un même téléphone** : chaque session ajoute à ses délais de reconnexion automatique un petit décalage fixe de 0 à 4 s, propre à la session et stable pendant toute la vie de l’application. Quand le Wi-Fi ou le câble coupe, les sessions du même téléphone ne retentent donc plus toutes au même instant sur le verrou de démarrage.
+
+## 0.15.9
+- **État visible sur l’onglet lui-même** : onglet **rouge** avec la raison courte quand une session se termine en erreur (reconnexion abandonnée ou échec définitif), distincte d’un arrêt propre qui reste neutre ; onglet **orange avec ⚠** tant qu’une alerte santé est en cours sur son téléphone (batterie faible, chauffe, mémoire, stockage), avec le détail dans l’info-bulle. Ces signaux restent visibles en mode compact et plein écran, contrairement aux messages de la barre de statut. Un « Arrêter » cliqué pendant l’attente du verrou de démarrage reste un arrêt, pas une erreur.
+
+## 0.15.10
+- **Presse-papiers PC → téléphone sur la seule session focus** : avant, une copie sur le PC partait vers toutes les sessions visibles à la fois (vue en grille, fenêtres détachées) ; maintenant elle ne va que dans la session qui a le focus clavier. Le Ctrl+V manuel dans la fenêtre active continue de fonctionner, session par session.

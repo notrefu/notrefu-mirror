@@ -233,7 +233,7 @@ EN = {
     " : connexion perdue, reconnexion…": ": connection lost, reconnecting…",
     " : fenêtre redimensionnée, adaptation de l'écran du jeu…": ": window resized, fitting the game screen…",
     " reçus · décodage ": " received · decoding ", "reçus": "received", "décodage": "decoding", "son : ": "sound: ",
-    "Arrêté": "Stopped", "Connecté": "Connected", "Session ": "Session ",
+    "Arrêté": "Stopped", "Connecté": "Connected", "En erreur": "Error", "Session ": "Session ",
     "Arrête la session puis la relance avec les réglages actuels.": "Stops the session and relaunches it with the current settings.",
     "Adapte l'écran du jeu à la taille actuelle de la fenêtre (relance la session, le jeu reste lancé sur le téléphone).":
         "Fits the game screen to the window's current size (restarts the session, the game stays open on the phone).",
@@ -449,7 +449,7 @@ EN = {
     "Autoriser l'activité longue en arrière-plan": "Allow long background activity",
     "le téléphone accepte les touches et les clics envoyés par notrefu-mirror": "the phone accepts the keys and clicks sent by notrefu-mirror",
     "le téléphone refuse les touches et les clics. Sur Xiaomi / HyperOS : Paramètres → Paramètres supplémentaires → Options pour les développeurs → active « Débogage USB (paramètres de sécurité) » (et « Installer via USB »), puis débranche et rebranche le câble.": "the phone refuses keys and clicks. On Xiaomi / HyperOS: Settings → Additional settings → Developer options → turn on “USB debugging (Security settings)” (and “Install via USB”), then unplug and replug the cable.",
-    "Batterie": "Battery", "Temps de jeu : ": "Play time: ", " Go libres": " GB free",
+    "Batterie": "Battery", "Temps de session : ": "Session time: ", " Go libres": " GB free",
 
     "Couper les notifications du téléphone": "Mute the phone's notifications",
     "Active « Ne pas déranger » (prioritaire) sur le téléphone pendant la session, puis le rétablit à l'arrêt : plus de sons de notification dans le jeu ni sur le PC. Le son du jeu n'est pas touché.": "Turns on “Do Not Disturb” (priority) on the phone during the session, then restores it on stop: no more notification sounds in the game or on the PC. Game sound is not affected.",
