@@ -254,7 +254,7 @@ class PhoneHealthTests(unittest.TestCase):
         self.assertEqual(h.mem_total_mb, 8000)
         self.assertEqual(h.ram_pct, 75)
         self.assertEqual(h.cpu_pct, 30)  # 150 occupé sur 500 (inactif : 300 + 50)
-        self.assertEqual(h.summary(), "83 % ⚡ · 36,5 °C · CPU 30 % · RAM 75 %")
+        self.assertEqual(h.summary(), "83 % ϟ · 36,5 °C · CPU 30 % · RAM 75 %")
         self.assertNotIn("Go", h.summary())
         self.assertEqual(ph.alerts(h), [])
 

@@ -111,7 +111,8 @@ class Connection:
 
 @dataclass(frozen=True)
 class Frame:
-    """Image RGB888 prête à afficher (peut avoir été réduite à la taille de la vue)."""
+    """Image prête à afficher, en BGRA 32 bits (= QImage.Format_RGB32 sur PC little-endian ; l'octet d'alpha est ignoré).
+    Elle peut avoir été réduite à la taille de la vue."""
 
     width: int
     height: int
@@ -185,6 +186,8 @@ def recv_handshake(sock: socket.socket, n: int, stop: threading.Event, timeout_s
 # =============================================================================
 # Transports
 # =============================================================================
+PIXEL_FORMAT = "bgra"  # format de sortie de la conversion : natif pour Qt (Format_RGB32), nettement plus rapide que rgb24 à la réduction
+SCALE_INTERPOLATION = "BICUBIC"  # réduction à la taille de la vue ; "AREA" est moins coûteux (à comparer à l'œil : netteté)
 HW_DECODE_ENABLED = True  # décodage matériel du GPU quand c'est possible (Windows : d3d11va/dxva2 ; Linux : vaapi/cuda) ; la fenêtre principale le pilote (menu Réglages)
 HW_DEVICES_WIN = ("d3d11va", "dxva2")  # ordre d'essai sous Windows
 HW_DEVICES_LINUX = ("vaapi", "cuda")  # VAAPI (Intel/AMD) puis NVDEC (NVIDIA)
@@ -640,11 +643,11 @@ class ScrcpyClient:
         self._rec: dict | None = None
         self._rec_lock = threading.Lock()
         self.rx_bytes = 0  # octets vidéo reçus (pour le débit réel affiché)
-        self.decode_ms = 0.0  # moyenne glissante du temps de décodage + conversion d'une image
+        self.decode_ms = 0.0  # moyenne glissante du temps de décodage d'une image (la conversion se fait dans un autre fil)
         self.log_tail: deque[str] = deque(maxlen=40)
         self.caps = power.FpsCaps()  # plafonds d'ips (voir power.py) ; le plus bas s'applique
         self._last_paced = 0.0
-        self._last_convert = 0.0
+        self._convert_wake = threading.Event()  # signalé par le fil vidéo à chaque image décodée (fil de conversion)
         self.close_app_on_stop = False  # posé par l'interface quand l'utilisateur arrête/supprime la session (pas pour un redémarrage)
         self._app_started = False
         self._cap_changed = 0.0
@@ -713,7 +716,14 @@ class ScrcpyClient:
 
     def latest_frame(self) -> Frame | None:
         with self._frame_lock:
-            return self._latest
+            latest, decoded = self._latest, self._last_decoded
+        if latest is None and decoded is not None:  # le fil de conversion n'a pas encore rendu la première image
+            latest = self._convert(decoded)
+            with self._frame_lock:
+                if self._latest is None:
+                    self._latest = latest
+                latest = self._latest
+        return latest
 
     def refresh_frame(self) -> Frame | None:
         """Reconvertit la dernière image décodée (à appeler quand un onglet redevient visible)."""
@@ -891,6 +901,7 @@ class ScrcpyClient:
             threads.append(threading.Thread(target=self._control_reader, args=(conn,), name="scrcpy-ctl-r", daemon=True))
             if conn.audio:
                 threads.append(threading.Thread(target=self._audio_loop, args=(conn,), name="scrcpy-audio", daemon=True))
+            threads.append(threading.Thread(target=self._convert_loop, name="scrcpy-convert", daemon=True))
             for t in threads:
                 t.start()
             threading.Thread(target=self._first_frame_watchdog, name="scrcpy-first-frame", daemon=True).start()
@@ -901,6 +912,7 @@ class ScrcpyClient:
             self._fail(f"erreur inattendue : {exc}")
         finally:
             self._stop.set()
+            self._convert_wake.set()  # réveille le fil de conversion pour qu'il se termine
             self._outbox.put(None)
             self._teardown(self._conn)
             self._close_app_on_phone()
@@ -1070,12 +1082,7 @@ class ScrcpyClient:
                     self.source_size = (frame.width, frame.height)
                 with self._frame_lock:
                     self._last_decoded = frame
-                if self._wants_frames() and self._should_convert(sock):
-                    converted = self._convert(frame)
-                    self._last_convert = time.monotonic()
-                    with self._frame_lock:
-                        self._latest = converted
-                    self._on_frame()
+                self._convert_wake.set()  # la conversion (réduction + RVB) se fait dans un autre fil : voir _convert_loop
             dt = (time.monotonic() - t0) * 1000
             self.decode_ms = dt if self.decode_ms == 0 else self.decode_ms * 0.9 + dt * 0.1
             cap = self.caps.effective()
@@ -1087,19 +1094,31 @@ class ScrcpyClient:
         if not self._stop.is_set():
             self._fail(self._server_hint("le téléphone a fermé la connexion"))
 
-    def _should_convert(self, sock: socket.socket) -> bool:
-        """Rattrapage du retard : la conversion en RGB coûte plus que le décodage. Si d'autres images attendent déjà dans la
-        connexion (le PC n'arrive pas à suivre : Ultra 1440p/60 ips sur un processeur modeste), on décode sans convertir pour
-        rattraper le flux ; on convertit quand même au moins 15 fois par seconde. Sans ça, le retard grossit à chaque seconde
-        de jeu. Inutile quand la lecture est déjà freinée volontairement (voir power.py)."""
-        if self.caps.effective():
-            return True
-        if time.monotonic() - self._last_convert >= 0.066:
-            return True
-        try:
-            return not select.select([sock], [], [], 0)[0]
-        except (OSError, ValueError):
-            return True
+    def _convert_loop(self) -> None:
+        """Fil de conversion : reprend la dernière image décodée, la réduit à la taille de la vue et la passe en BGRA.
+        La conversion coûte plus que le décodage (surtout la réduction bicubique) : faite dans le fil vidéo, elle retardait
+        la lecture du réseau (Ultra 1440p/60 ips sur un processeur modeste). Ici, si elle ne suit pas, les images
+        intermédiaires sont simplement sautées (seule la dernière compte) : le retard ne s'accumule pas.
+        swscale libère le GIL : décodage et conversion tournent vraiment en parallèle."""
+        done = None  # dernière image décodée déjà traitée
+        while not self._stop.is_set():
+            self._convert_wake.wait(0.5)
+            self._convert_wake.clear()
+            if self._stop.is_set():
+                break
+            with self._frame_lock:
+                decoded = self._last_decoded
+            if decoded is None or decoded is done or not self._wants_frames():
+                continue
+            done = decoded
+            try:
+                converted = self._convert(decoded)
+            except Exception as exc:  # noqa: BLE001 - une image illisible ne doit pas arrêter la session
+                self._log(f"[conversion] {exc}")
+                continue
+            with self._frame_lock:
+                self._latest = converted
+            self._on_frame()
 
     def _convert(self, decoded) -> Frame:
         src_w, src_h = self.source_size if self.source_size != (0, 0) else (decoded.width, decoded.height)
@@ -1108,9 +1127,9 @@ class ScrcpyClient:
         if view_w > 0 and view_h > 0 and (view_w < w or view_h < h):
             scale = min(view_w / w, view_h / h)
             w, h = max(2, int(w * scale) & ~1), max(2, int(h * scale) & ~1)
-        rgb = decoded.reformat(width=w, height=h, format="rgb24", interpolation="BICUBIC")
-        plane = rgb.planes[0]
-        return Frame(rgb.width, rgb.height, plane.line_size, memoryview(plane), src_w, src_h, keep=rgb)  # pas de copie : la trame RGB est neuve
+        out = decoded.reformat(width=w, height=h, format=PIXEL_FORMAT, interpolation=SCALE_INTERPOLATION)
+        plane = out.planes[0]
+        return Frame(out.width, out.height, plane.line_size, memoryview(plane), src_w, src_h, keep=out)  # pas de copie : la trame est neuve
 
     def _start_user_app(self, pkg: str, user: int) -> None:
         p = self.params

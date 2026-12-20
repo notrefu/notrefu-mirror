@@ -94,7 +94,7 @@ class GameView(QWidget):
         if f is None:
             return
         self._frame = f
-        self._image = QImage(f.data, f.width, f.height, f.stride, QImage.Format.Format_RGB888)
+        self._image = QImage(f.data, f.width, f.height, f.stride, QImage.Format.Format_RGB32)  # BGRA du moteur = format natif de Qt
         self._image.setDevicePixelRatio(self.devicePixelRatioF())
         self.update()
 

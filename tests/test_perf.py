@@ -182,8 +182,10 @@ class ZeroCopy(unittest.TestCase):
         c.source_size, c._view_size = (0, 0), (0, 0)
         v = av.VideoFrame(64, 48, "yuv420p")
         f = ScrcpyClient._convert(c, v)
-        img = QImage(f.data, f.width, f.height, f.stride, QImage.Format.Format_RGB888)
+        img = QImage(f.data, f.width, f.height, f.stride, QImage.Format.Format_RGB32)
         self.assertEqual((img.width(), img.height()), (64, 48))
+        self.assertGreaterEqual(f.stride, 64 * 4)  # BGRA : 4 octets par pixel
+        self.assertEqual(f.stride % 4, 0)  # QImage exige un pas multiple de 4
         self.assertIsNotNone(f.keep)
 
 

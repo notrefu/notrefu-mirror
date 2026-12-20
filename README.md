@@ -379,3 +379,8 @@ que le serveur adb, relancé en tâche de fond, garde ouverts ; en plus la conne
 
 ## 0.15.10
 - **Presse-papiers PC → téléphone sur la seule session focus** : avant, une copie sur le PC partait vers toutes les sessions visibles à la fois (vue en grille, fenêtres détachées) ; maintenant elle ne va que dans la session qui a le focus clavier. Le Ctrl+V manuel dans la fenêtre active continue de fonctionner, session par session.
+
+## 0.15.11
+- **Conversion de l’image dans un fil séparé** : le fil vidéo ne fait plus que lire et décoder ; la conversion (réduction et couleurs) est faite par un fil dédié qui saute les images en retard au lieu d’accumuler du délai — affichage plus fluide, moins d’images sautées, décodage moins bloquant.
+- **Format d’image BGRA** : les images converties sortent en BGRA plutôt qu’en RVB, avec moins de conversions côté Qt.
+- **Symbole de batterie** : le test de l’affichage de charge est aligné sur « ϟ », le symbole réellement affiché.

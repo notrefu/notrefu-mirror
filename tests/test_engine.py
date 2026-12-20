@@ -174,6 +174,23 @@ class CatchUpTest(unittest.TestCase):
         c.stop()
         srv.close()
 
+    def test_convert_thread_delivers_frames_and_ends_with_session(self):
+        """Le fil de conversion rend des images affichables et se termine avec la session (aucun fil orphelin)."""
+        import threading
+
+        srv = FakeServer(n=60)
+        got = []
+        c = ScrcpyClient(ClientParams(), TcpTransport(port=srv.port), on_frame=lambda: got.append(1))
+        c.start()
+        self.assertTrue(wait(lambda: len(got) >= 5, 8), f"images affichables reçues : {len(got)}")
+        f = c.latest_frame()
+        self.assertIsNotNone(f)
+        self.assertEqual(f.stride % 4, 0)
+        self.assertGreaterEqual(f.stride, f.width * 4)
+        c.stop()
+        srv.close()
+        self.assertTrue(wait(lambda: not any(t.name == "scrcpy-convert" and t.is_alive() for t in threading.enumerate()), 3))
+
 
 class CloseAppTest(unittest.TestCase):
     def _client(self, **kw):
